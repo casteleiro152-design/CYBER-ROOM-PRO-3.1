@@ -1,0 +1,68 @@
+name: Build Cyber Room Pro v3.1 (Windows x64)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Descargar y preparar ASIO SDK
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force thirdparty/asiosdk/common | Out-Null
+          try {
+            Invoke-WebRequest -Uri "https://www.steinberg.net/asiosdk" -OutFile "asiosdk.zip" -MaximumRedirection 10 -UseBasicParsing
+            Expand-Archive -Path "asiosdk.zip" -DestinationPath "thirdparty/asiosdk_raw" -Force
+          } catch {
+            Write-Host "Descarga directa de Steinberg fallo, usando mirror GitHub..."
+            if (Test-Path "thirdparty/asiosdk_raw") { Remove-Item -Recurse -Force "thirdparty/asiosdk_raw" }
+            git clone --depth 1 https://github.com/audiosdk/asio.git thirdparty/asiosdk_raw
+          }
+          $hdr = Get-ChildItem -Path "thirdparty/asiosdk_raw" -Recurse -Filter "iasiodrv.h" | Select-Object -First 1
+          if ($hdr) {
+            Get-ChildItem -Path "thirdparty/asiosdk_raw" -Recurse -Filter "*.h" | ForEach-Object {
+              Copy-Item -Path $_.FullName -Destination "thirdparty/asiosdk/common" -Force
+            }
+            Get-ChildItem -Path "thirdparty/asiosdk/common" -Filter "*.h" | ForEach-Object {
+              $c = Get-Content $_.FullName -Raw
+              $c = $c -replace 'typedef\s+(?:signed\s+|std::)?(?:int(?:32_t)?|__int32)\s+ASIOInt32\s*;', 'typedef long ASIOInt32;'
+              $c = $c -replace 'using\s+ASIOInt32\s*=\s*(?:signed\s+|std::)?(?:int(?:32_t)?|__int32)\s*;', 'using ASIOInt32 = long;'
+              $c = $c -replace '#define\s+ASIOInt32\s+(?:signed\s+|std::)?(?:int(?:32_t)?|__int32)\b', '#define ASIOInt32 long'
+              $c = $c -replace 'typedef\s+(?:unsigned\s+|std::)?(?:u?int(?:32_t)?|unsigned\s+__int32)\s+ASIOUInt32\s*;', 'typedef unsigned long ASIOUInt32;'
+              $c = $c -replace 'using\s+ASIOUInt32\s*=\s*(?:unsigned\s+|std::)?(?:u?int(?:32_t)?|unsigned\s+__int32)\s*;', 'using ASIOUInt32 = unsigned long;'
+              $c = $c -replace '#define\s+ASIOUInt32\s+(?:unsigned\s+|std::)?(?:u?int(?:32_t)?|unsigned\s+__int32)\b', '#define ASIOUInt32 unsigned long'
+              Set-Content -Path $_.FullName -Value $c -NoNewline
+            }
+            Write-Host "ASIO SDK listo en thirdparty/asiosdk/common"
+          } else {
+            Write-Host "Aviso: no se encontro iasiodrv.h, se compilara sin ASIO"
+          }
+
+      - name: Configurar CMake
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compilar VST3 y Measure
+        run: cmake --build build --config Release --parallel
+
+      - name: Verificar y empaquetar binarios
+        shell: pwsh
+        run: |
+          $vst = "build/CyberRoomPro_artefacts/Release/VST3/Cyber Room Pro.vst3"
+          $exe = "build/CyberRoomProMeasure_artefacts/Release/Cyber Room Pro Measure.exe"
+          if (-not (Test-Path $vst)) { Write-Error "Falta VST3: $vst"; exit 1 }
+          if (-not (Test-Path $exe)) { Write-Error "Falta Measure EXE: $exe"; exit 1 }
+          New-Item -ItemType Directory -Force release_package | Out-Null
+          Copy-Item -Recurse $vst release_package/
+          Copy-Item $exe release_package/
+          Copy-Item "LEEME.md" release_package/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CyberRoomPro-v3.1-Windows-x64
+          path: release_package/
+          if-no-files-found: error
